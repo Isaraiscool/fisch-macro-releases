@@ -1,0 +1,74 @@
+# Rod enchant names, from the Fisch wiki's Enchantments page (2026-12-20).
+# Regular
+Abyssal
+Blessed
+Sacrificial
+Breezed
+Chaotic
+Chronos
+Clever
+Controlled
+Divine
+Flashline
+Ghastly
+Hasty
+Insight
+Long
+Lucky
+Momentum
+Mutated
+Noir
+Quality
+Resilient
+Scavenger
+Scrapper
+Sea King
+Steady
+Storming
+Swift
+Unbreakable
+Wormhole
+Hunter
+# Exalted
+Anomalous
+Herculean
+Immortal
+Mystical
+Piercing
+Quantum
+Sea Overlord
+Ferocious
+# Cosmic
+Cryogenic
+Glittered
+Overclocked
+Sea Prince
+Tenacity
+Tryhard
+Vicious
+Wise
+# Twisted
+Rage
+Greed
+Fractured
+Pharaoh's Curse
+Putrid
+Weak
+Wobbly
+# Sovereign
+Steady Crown
+Glimmering Crown
+# Quest
+Blessed Song
+Invincible
+# Event
+Eerie
+Frightful
+Spooky
+Peppermint
+Merry
+Gingerbread
+Santa
+Cupid
+Valentine's
+Holiday

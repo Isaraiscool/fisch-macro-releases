@@ -1,0 +1,38 @@
+[package]
+name = "fisch-macro"
+version = "1.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/Isaraiscool/lurebound-fisch-macro"
+description = "A memory-based Fisch macro"
+default-run = "fisch-macro"
+
+# Read-only: records a boss fight's attacks. Has no macro in it.
+[[bin]]
+name = "boss-recorder"
+path = "src/bin/boss-recorder.rs"
+test = false
+
+[features]
+# Developer tools (memory explorer, CLI probes, dry/live runs). Never in the build players get.
+dev-tools = []
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "clipboard", "accesskit"] }
+flate2 = "1.1.11"
+log = "0.4.35"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+ureq = "3.6.0"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+# Release builds: no symbol names or debug info in the exe, and whole-program optimisation, which also makes the
+# machine code harder to map back to the source.
+[profile.release]
+strip = true
+debug = false
+lto = "fat"
+codegen-units = 1
