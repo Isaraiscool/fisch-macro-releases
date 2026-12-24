@@ -416,6 +416,11 @@ impl Macro {
         self.stop_reason = None;
     }
 
+    /// Something else than fishing starts: why the last fishing run ended is no longer news.
+    pub fn forget_stop_reason(&mut self) {
+        self.stop_reason = None;
+    }
+
     pub fn stop(&mut self, now: Instant, reason: StopReason, io: &mut Io) -> Vec<MacroEvent> {
         self.halt(now, reason, io);
         std::mem::take(&mut self.events)

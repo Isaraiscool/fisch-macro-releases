@@ -117,6 +117,24 @@ const CLICK_INTO_ROW: f32 = 0.2;
 /// How often a click aims anew at an option that still moves: a row grows while its text is typed out.
 const AIMS: u32 = 6;
 const CLICK_INTO_ROW_MAX_PX: f32 = 180.0;
+/// How long the cursor rests before the click when it already waits on the option, and when it aims anew.
+const PARKED_HOVER: Duration = Duration::from_millis(40);
+const AIM_AGAIN_HOVER: Duration = Duration::from_millis(80);
+/// How long a waiting cursor gives the option to slide under it, before it goes to the option instead.
+const PARKED_WAIT: Duration = Duration::from_millis(500);
+/// After an appraisal the dialog comes back by itself. Only when it has not after this long is E pressed.
+const REOPEN_WAIT: Duration = Duration::from_millis(1500);
+/// The click that finishes the Appraiser's line early is only made this soon after the new fish is seen. The menu
+/// shows about 0.4 s after it, so the click can never land on an option whose price has not been read.
+const SKIP_WITHIN: Duration = Duration::from_millis(150);
+/// Between two clicks that finish a line.
+const SKIP_GAP: Duration = Duration::from_millis(100);
+/// Clicks that finish a line for each option taken: two on the player's own line, two on the Appraiser's answer.
+const SKIPS: u32 = 2;
+/// The menu goes away at once when an option takes a click. Still there without a break after this long: it missed.
+const MISSED_AFTER: Duration = Duration::from_millis(1000);
+/// So many missed clicks in a row end the run.
+const MISSES: u32 = 4;
 
 /// The held fish as the run sees it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -380,9 +398,11 @@ enum Step {
     /// The question went in; the NPC should name the price and offer Yes! and No.
     AwaitPrice { since: Instant, speech_before: Option<String> },
     /// The option that asks for another appraisal is clicked; its text names the price.
-    AskAgain { cost: u64 },
+    AskAgain { since: Instant, cost: u64 },
     /// It went in: the NPC asks for a Yes!, or appraises at once.
     AwaitAgain { since: Instant, cost: u64 },
+    /// The fish was read; the dialog should show its menu again by itself.
+    Reopen { since: Instant },
     /// The price is fine: "Yes!" is clicked.
     Pay { cost: u64, price_line: String },
     /// "Yes!" went in; the dialog should move on.
@@ -399,6 +419,8 @@ enum Click {
     Hover { at: ScreenPoint, until: Instant, text: &'static str },
     Nudge { at: ScreenPoint, until: Instant, text: &'static str },
     Down { until: Instant },
+    /// A click that only finishes a line being said; it takes no option.
+    Skip { until: Instant },
 }
 
 pub struct Task {
@@ -421,11 +443,36 @@ pub struct Task {
     away_since: Option<Instant>,
     /// How often the click under way aimed anew.
     aims: u32,
+    /// The cursor was left on the "appraise it again" option by the last click on it.
+    parked: bool,
+    /// The menu was seen gone since the last click on "appraise it again".
+    menu_gone: bool,
+    /// Clicks on "appraise it again" in a row that did not go in.
+    misses: u32,
+    /// Clicks made to finish the line being said now.
+    skips: u32,
+    /// The dialog closes after each appraisal, so E is pressed without waiting for it.
+    closes: bool,
+}
+
+/// An option's row on the screen: where to click it, and how far it reaches to both sides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Row {
+    aim: ScreenPoint,
+    left: i32,
+    right: i32,
+}
+
+impl Row {
+    /// Whether `point` is on the row's middle line, away from its ends.
+    fn holds(&self, point: ScreenPoint) -> bool {
+        (point.y - self.aim.y).abs() <= MOVE_SLACK && point.x >= self.left + MOVE_SLACK && point.x <= self.right - MOVE_SLACK
+    }
 }
 
 impl Task {
     pub fn new(goal: Goal) -> Self {
-        Self { goal, step: None, click: None, sent: false, tries: 0, spent: 0, fish: String::new(), last: None, before: None, popup_watch: None, away_since: None, aims: 0 }
+        Self { goal, step: None, click: None, sent: false, tries: 0, spent: 0, fish: String::new(), last: None, before: None, popup_watch: None, away_since: None, aims: 0, parked: false, menu_gone: false, misses: 0, skips: 0, closes: false }
     }
 
     /// The appraisals paid for so far.
@@ -456,7 +503,7 @@ impl Task {
 
     /// Lets the button go if a click holds it down. Safe to call at any time, more than once.
     pub fn release(&mut self, input: &mut dyn InputSink) {
-        if matches!(self.click.take(), Some(Click::Down { .. })) {
+        if matches!(self.click.take(), Some(Click::Down { .. } | Click::Skip { .. })) {
             let _ = input.mouse_left_up();
         }
     }
@@ -506,12 +553,48 @@ impl Task {
                     return Ok(progress);
                 }
             }
-            Step::AskAgain { cost } => {
+            Step::Reopen { since } => {
+                let open = !ports.game.options().is_empty();
+                if !open && now.saturating_duration_since(since) < REOPEN_WAIT {
+                    if now.saturating_duration_since(since) < SKIP_WITHIN {
+                        self.skip_line(now, since, ports)?;
+                    }
+                    return Ok(Progress::Running);
+                }
+                if !open {
+                    self.closes = true;
+                }
+                return Ok(self.follow_dialog(now, ports));
+            }
+            Step::AskAgain { since, cost } => {
+                self.menu_gone = false;
+                self.skips = 0;
+                if self.parked && now.saturating_duration_since(since) < PARKED_WAIT {
+                    let (Some(cursor), Some(row)) = (ports.window.cursor(), self.option_row(AGAIN_OPTION, ports)) else {
+                        return Ok(Progress::Running);
+                    };
+                    if row.holds(cursor) {
+                        // One pixel to and fro, so the game sees the cursor on the row that came up under it.
+                        let at = ScreenPoint { x: if cursor.x > row.aim.x { cursor.x - 1 } else { cursor.x + 1 }, y: cursor.y };
+                        ports.input.move_cursor(at)?;
+                        self.click = Some(Click::Nudge { at, until: now + PARKED_HOVER, text: AGAIN_OPTION });
+                        self.aims = 0;
+                        self.step = Some(Step::AwaitAgain { since: now, cost });
+                    }
+                    return Ok(Progress::Running);
+                }
                 let progress = self.click_option(now, AGAIN_OPTION, ports)?;
                 self.step = Some(Step::AwaitAgain { since: now, cost });
                 return Ok(progress);
             }
-            Step::AwaitAgain { since, cost } => return Ok(self.await_again(now, since, cost, ports)),
+            Step::AwaitAgain { since, cost } => {
+                let progress = self.await_again(now, since, cost, ports);
+                // The player's own line is being said: the menu is gone and stays gone until the new fish is there.
+                if progress == Progress::Running && self.menu_gone && matches!(self.step, Some(Step::AwaitAgain { .. })) && now.saturating_duration_since(since) < SKIP_GAP * 4 {
+                    self.skip_line(now, since + SKIP_GAP, ports)?;
+                }
+                return Ok(progress);
+            }
             Step::AwaitPrice { since, speech_before } => return Ok(self.await_price(now, since, speech_before.as_deref(), ports)),
             Step::Pay { cost, price_line } => {
                 let options = ports.game.options();
@@ -607,7 +690,7 @@ impl Task {
             if let Some(stop) = self.refuse_price(cost) {
                 return stop;
             }
-            self.go(Step::AskAgain { cost });
+            self.go(Step::AskAgain { since: now, cost });
             return Progress::Running;
         }
         self.fail(format!("the dialog shows other options ({}): close it and try again", texts.join(" | ")))
@@ -670,11 +753,30 @@ impl Task {
             return self.price(cost, speech);
         }
         let changed = self.new_fish(ports).is_some();
-        if changed || now.saturating_duration_since(since) >= STEP_WAIT {
+        let shown = texts(&ports.game.options()).iter().any(|text| again_cost(text).is_some());
+        self.menu_gone |= !shown;
+        if !changed && !self.menu_gone && now.saturating_duration_since(since) >= MISSED_AFTER {
+            log::debug!("Auto appraise: the click on {AGAIN_OPTION:?} did not go in, clicking it again");
+            self.misses += 1;
+            if self.misses >= MISSES {
+                return self.fail(format!("the option {AGAIN_OPTION:?} does not take the click"));
+            }
+            self.parked = false;
+            return self.follow_dialog(now, ports);
+        }
+        // The menu went away and is back: the appraisal is done, even when it gave the very same fish.
+        let back = self.menu_gone && shown;
+        if changed || back || now.saturating_duration_since(since) >= STEP_WAIT {
             // Without a sign of it the price is still counted, so the cap can never be passed.
             self.tries += 1;
             self.spent = self.spent.saturating_add(cost);
+            self.misses = 0;
+            self.parked = true;
             log::info!("Auto appraise: paid {cost} C$ for appraisal {} ({} C$ in all), new fish seen {changed}", self.tries, self.spent);
+            if back && !changed {
+                self.go(Step::ReadFish { since: now });
+                return Progress::Running;
+            }
             self.go(Step::Settle { until: now + SETTLE });
         }
         Progress::Running
@@ -726,6 +828,12 @@ impl Task {
         if self.tries >= self.goal.max_tries {
             return Progress::Done(Outcome::MaxTries { fish: fish.name, tries: self.tries, spent: self.spent });
         }
+        if !self.closes && ports.game.options().is_empty() {
+            self.go(Step::Reopen { since: now });
+            // A fish that took long to read leaves no time to skip before the menu comes up.
+            self.skips = if now.saturating_duration_since(since) < SKIP_GAP { 0 } else { SKIPS };
+            return Progress::Running;
+        }
         self.follow_dialog(now, ports)
     }
 
@@ -747,6 +855,18 @@ impl Task {
                 log::debug!("Auto appraise: new text after Yes!: {text}");
             }
         }
+    }
+
+    /// A click finishes the line being said, so the next thing comes sooner. Only for callers that know no menu can
+    /// come up before the button is up again: it would take an option whose price nobody has read.
+    fn skip_line(&mut self, now: Instant, since: Instant, ports: &mut Ports) -> Result<(), InputError> {
+        let in_game = ports.window.is_foreground() && ports.window.cursor().is_some_and(|cursor| ports.window.shows_game_at(cursor));
+        if in_game && self.skips < SKIPS && now.saturating_duration_since(since) >= SKIP_GAP * self.skips {
+            self.skips += 1;
+            ports.input.mouse_left_down()?;
+            self.click = Some(Click::Skip { until: now + CLICK_HOLD });
+        }
+        Ok(())
     }
 
     fn go(&mut self, step: Step) {
@@ -771,6 +891,10 @@ impl Task {
 
     /// The screen point to click on the one option whose text is exactly `text`, worked out from memory now.
     fn option_point(&self, text: &str, ports: &mut Ports) -> Option<ScreenPoint> {
+        self.option_row(text, ports).map(|row| row.aim)
+    }
+
+    fn option_row(&self, text: &str, ports: &mut Ports) -> Option<Row> {
         let options = ports.game.options();
         let mut matching = options.iter().filter(|option| option.text == text || (text == AGAIN_OPTION && again_cost(&option.text).is_some()));
         let option = matching.next()?;
@@ -781,8 +905,11 @@ impl Task {
         let client = ports.window.client_rect()?;
         let viewport = ports.game.viewport()?;
         let x = rect.x + (rect.w * CLICK_INTO_ROW).min(CLICK_INTO_ROW_MAX_PX);
-        let point = coords::gui_to_screen((x, rect.y + rect.h / 2.0), client, viewport)?;
-        (coords::contains(client, point) && ports.window.shows_game_at(point)).then_some(point)
+        let middle = rect.y + rect.h / 2.0;
+        let aim = coords::gui_to_screen((x, middle), client, viewport)?;
+        let left = coords::gui_to_screen((rect.x, middle), client, viewport)?.x;
+        let right = coords::gui_to_screen((rect.x + rect.w, middle), client, viewport)?.x;
+        (coords::contains(client, aim) && ports.window.shows_game_at(aim)).then_some(Row { aim, left, right })
     }
 
     fn press(&mut self, now: Instant, click: Click, ports: &mut Ports) -> Result<Progress, InputError> {
@@ -793,9 +920,11 @@ impl Task {
                 Some(Click::Nudge { at: nudged, until: now + HOVER, text })
             }
             Click::Nudge { at, until, text } if now >= until => {
-                // The option is looked up again: it must still be there with the same text, at the same place.
-                let again = self.option_point(text, ports);
-                let still_there = again.is_some_and(|point| (point.x - at.x).abs() <= MOVE_SLACK && (point.y - at.y).abs() <= MOVE_SLACK);
+                // The option is looked up again: it must still be there with the same text, under the cursor. A row
+                // that only grows to the side while its text is typed out stays under it.
+                let row = self.option_row(text, ports);
+                let again = row.map(|row| row.aim);
+                let still_there = row.is_some_and(|row| row.holds(at));
                 let on_target = ports.window.cursor().is_some_and(|cursor| (cursor.x - at.x).abs() <= CURSOR_SLACK && (cursor.y - at.y).abs() <= CURSOR_SLACK);
                 log::debug!("Auto appraise: button down on {text:?} at {at:?}, option now at {again:?}, cursor on target {on_target}");
                 if !still_there && self.aims < AIMS {
@@ -803,7 +932,7 @@ impl Task {
                     self.aims += 1;
                     let at = again.unwrap_or(at);
                     ports.input.move_cursor(at)?;
-                    self.click = Some(Click::Hover { at, until: now + HOVER, text });
+                    self.click = Some(Click::Hover { at, until: now + AIM_AGAIN_HOVER, text });
                     return Ok(Progress::Running);
                 }
                 if !still_there {
@@ -823,6 +952,10 @@ impl Task {
                 if let Some(Step::AwaitPrice { since, .. } | Step::AwaitPaid { since, .. } | Step::AwaitAgain { since, .. }) = self.step.as_mut() {
                     *since = now;
                 }
+                None
+            }
+            Click::Skip { until } if now >= until => {
+                ports.input.mouse_left_up()?;
                 None
             }
             waiting => Some(waiting),
@@ -859,7 +992,7 @@ pub fn outcome_note(outcome: &Outcome) -> String {
         Outcome::Cap { fish, tries, spent, next_cost } => {
             format!("Appraisal stopped at the C$ cap: {tries} tries, {spent} C$, the next costs {next_cost} C$ ({fish})")
         }
-        Outcome::MaxTries { fish, tries, spent } => format!("Appraisal stopped after {tries} tries, {spent} C$ ({fish})"),
+        Outcome::MaxTries { fish, tries, spent } => format!("Appraisal stopped at your limit of {tries} tries, {spent} C$ ({fish})"),
         Outcome::Failed { reason, tries, spent } => format!("Appraise failed: {reason} ({tries} tries, {spent} C$)"),
     }
 }
@@ -908,6 +1041,11 @@ mod tests {
         slide: std::cell::Cell<f32>,
         /// Reads of the new fish that lack its weight.
         loading: std::cell::Cell<u32>,
+        /// After "appraise it again" the menu is gone for this many reads.
+        gone_for: u32,
+        gone: std::cell::Cell<u32>,
+        /// Clicks on "appraise it again" that the game ignores.
+        ignores: u32,
     }
 
     const AGAIN_ROW: &str = "Can you appraise it again? [788 C$]";
@@ -932,6 +1070,9 @@ mod tests {
                 again: None,
                 slide: std::cell::Cell::new(0.0),
                 loading: std::cell::Cell::new(0),
+                gone_for: 0,
+                gone: std::cell::Cell::new(0),
+                ignores: 0,
             }
         }
 
@@ -977,6 +1118,10 @@ mod tests {
         }
         fn options(&mut self) -> Vec<DialogOption> {
             let world = self.0.borrow();
+            if world.gone.get() > 0 {
+                world.gone.set(world.gone.get() - 1);
+                return Vec::new();
+            }
             let slide = world.slide.get();
             world.slide.set((slide - 15.0).max(0.0));
             let rect = |index| Rect { x: World::row_rect(index).x - slide, ..World::row_rect(index) };
@@ -1009,6 +1154,9 @@ mod tests {
             if !std::mem::take(&mut world.down) {
                 return Ok(());
             }
+            if world.gone.get() > 0 {
+                return Ok(());
+            }
             let Some(row) = world.cursor.and_then(|at| world.row_at(at)) else { return Ok(()) };
             world.clicks.push(row.to_string());
             match (world.menu, row) {
@@ -1023,7 +1171,9 @@ mod tests {
                     world.speech = "Sure! That'll cost 788 C$. Ready?".into();
                     world.menu = Menu::Ready;
                 }
+                (Menu::Main, AGAIN_ROW) if world.ignores > 0 => world.ignores -= 1,
                 (Menu::Main, AGAIN_ROW) => {
+                    world.gone.set(world.gone_for);
                     world.paid += 788;
                     world.fish = Some(world.rolls.remove(0).into());
                 }
@@ -1125,6 +1275,49 @@ mod tests {
         let (progress, world) = run(world, goal(&["Albino"]), Duration::from_secs(60));
         assert!(matches!(progress, Progress::Done(Outcome::Hit { tries: 1, .. })), "{progress:?}");
         assert_eq!(world.borrow().clicks, [ASK_OPTION, YES_OPTION]);
+    }
+
+    /// A run on `rolls` through the again option, whose menu goes away for 0.5 s each time.
+    fn again_world(rolls: Vec<&'static str>) -> World {
+        let mut world = World::new();
+        world.again = Some(false);
+        world.gone_for = 50;
+        world.rolls = rolls;
+        world
+    }
+
+    #[test]
+    fn the_cursor_waits_on_the_again_option_so_each_appraisal_is_quick() {
+        let mut rolls = ["Glossy Trout", "Mosaic Trout"].repeat(5);
+        rolls.push("Albino Trout");
+        // The first two clicks take about a second; ten more at under 0.8 s each, 0.5 s of it the game's own.
+        let (progress, world) = run(again_world(rolls), goal(&["Albino"]), Duration::from_secs(10));
+        assert!(matches!(progress, Progress::Done(Outcome::Hit { tries: 11, spent, .. }) if spent == PRICE + 10 * 788), "{progress:?}");
+        assert_eq!((world.borrow().paid, world.borrow().keys), (PRICE + 10 * 788, 0), "the dialog comes back without E");
+    }
+
+    #[test]
+    fn a_missed_click_on_again_is_made_again_and_never_counted_as_paid() {
+        let mut world = again_world(vec!["Glossy Trout", "Mosaic Trout", "Albino Trout"]);
+        world.ignores = 2;
+        let (progress, world) = run(world, goal(&["Albino"]), Duration::from_secs(30));
+        let spent = PRICE + 2 * 788;
+        assert!(matches!(progress, Progress::Done(Outcome::Hit { tries: 3, spent: counted, .. }) if counted == spent), "{progress:?}");
+        assert_eq!(world.borrow().paid, spent);
+        let mut dead = again_world(vec!["Glossy Trout"]);
+        dead.ignores = 99;
+        let (progress, dead) = run(dead, goal(&["Albino"]), Duration::from_secs(30));
+        assert!(matches!(progress, Progress::Done(Outcome::Failed { tries: 1, spent: PRICE, .. })), "{progress:?}");
+        assert_eq!(dead.borrow().paid, PRICE);
+    }
+
+    #[test]
+    fn an_appraisal_that_gives_the_very_same_fish_is_still_counted_once() {
+        let world = again_world(vec!["Glossy Trout", "Glossy Trout", "Albino Trout"]);
+        let (progress, world) = run(world, goal(&["Albino"]), Duration::from_secs(30));
+        let spent = PRICE + 2 * 788;
+        assert!(matches!(progress, Progress::Done(Outcome::Hit { tries: 3, spent: counted, .. }) if counted == spent), "{progress:?}");
+        assert_eq!(world.borrow().paid, spent);
     }
 
     #[test]

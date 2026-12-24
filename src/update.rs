@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The public repository that holds only the installers. The source stays private.
+/// The public repository: the source and the installers.
 pub const RELEASES_REPO: &str = "Isaraiscool/lurebound-fisch-macro";
 const USER_AGENT: &str = "fisch-macro";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);

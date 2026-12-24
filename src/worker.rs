@@ -3189,6 +3189,9 @@ impl Worker {
             goal.max_tries
         );
         self.appraising = Some(appraise::Task::new(goal));
+        // Or the window says "Stopped by you" about an earlier run when the appraising ends by itself.
+        self.machine.forget_stop_reason();
+        self.harpoon_stop = None;
         self.appraise_status = None;
         self.note = None;
         self.runtime.begin(now);

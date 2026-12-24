@@ -166,7 +166,7 @@ fn status(ui: &mut Ui, view: &MainView, action: &mut Option<MainAction>) {
         });
     }
     // In Appraise mode, how the last run ended while none is going (a running one is the status line).
-    if view.appraising_mode() && !running && let Some(last) = snapshot.appraise_status.as_deref() {
+    if view.appraising_mode() && !running && let Some(last) = snapshot.appraise_status.as_deref().filter(|last| snapshot.note.as_deref() != Some(*last)) {
         ui.add(egui::Label::new(widgets::dim(last)).truncate());
     }
     for note in [snapshot.note.as_deref(), view.notice].into_iter().flatten() {
