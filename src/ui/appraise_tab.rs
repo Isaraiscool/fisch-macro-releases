@@ -99,9 +99,11 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, view: AppraiseView) {
             let drag = egui::DragValue::new(&mut settings.appraise_cap).range(MIN_APPRAISE_CAP..=MAX_APPRAISE_CAP).suffix(" C$");
             ui.add_sized([FIELD_WIDTH, ui.spacing().interact_size.y], drag);
         });
-        widgets::setting_hint(ui, "Most tries", Some("The most appraisals one run may pay for."), |ui| {
+        widgets::setting_hint(ui, "Most tries", Some("The most appraisals one run may pay for. 0 is no limit: only the C$ cap stops it then."), |ui| {
             widgets::reset_icon(ui, &mut settings.appraise_max_tries, normal.appraise_max_tries);
-            let drag = egui::DragValue::new(&mut settings.appraise_max_tries).range(MIN_APPRAISE_TRIES..=MAX_APPRAISE_TRIES);
+            let drag = egui::DragValue::new(&mut settings.appraise_max_tries).range(MIN_APPRAISE_TRIES..=MAX_APPRAISE_TRIES).custom_formatter(|tries, _| {
+                if tries == 0.0 { "No limit".to_string() } else { format!("{tries:.0}") }
+            });
             ui.add_sized([FIELD_WIDTH, ui.spacing().interact_size.y], drag);
         });
     });

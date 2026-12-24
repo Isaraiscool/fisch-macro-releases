@@ -214,11 +214,16 @@ pub struct Goal {
     pub min_weight_kg: f32,
     /// The most C$ the run may spend.
     pub cap: u64,
-    /// The most appraisals the run may pay for.
+    /// The most appraisals the run may pay for. 0 is no limit.
     pub max_tries: u32,
 }
 
 impl Goal {
+    /// Whether `tries` appraisals are all the run may pay for. A limit of 0 is none.
+    fn out_of_tries(&self, tries: u32) -> bool {
+        self.max_tries != 0 && tries >= self.max_tries
+    }
+
     /// The goal the settings describe: the picked mutations and the typed ones together.
     pub fn from_settings(settings: &crate::settings::Settings) -> Goal {
         let mut mutations = settings.appraise_mutations.clone();
@@ -543,7 +548,7 @@ impl Task {
                 }
             }
             Step::Ask => {
-                if self.tries >= self.goal.max_tries {
+                if self.goal.out_of_tries(self.tries) {
                     return Ok(Progress::Done(Outcome::MaxTries { fish: self.fish.clone(), tries: self.tries, spent: self.spent }));
                 }
                 if !self.sent {
@@ -725,7 +730,7 @@ impl Task {
     /// How the run ends when `cost` may not be paid: too many tries or over the cap. None when it may.
     fn refuse_price(&self, cost: u64) -> Option<Progress> {
         log::info!("Auto appraise: the Appraiser asks {cost} C$ ({} spent of {} so far)", self.spent, self.goal.cap);
-        if self.tries >= self.goal.max_tries {
+        if self.goal.out_of_tries(self.tries) {
             return Some(Progress::Done(Outcome::MaxTries { fish: self.fish.clone(), tries: self.tries, spent: self.spent }));
         }
         if cost == 0 || self.spent.saturating_add(cost) > self.goal.cap {
@@ -825,7 +830,7 @@ impl Task {
         if let Some(problem) = self.goal.unreadable(&fish) {
             return self.fail(problem);
         }
-        if self.tries >= self.goal.max_tries {
+        if self.goal.out_of_tries(self.tries) {
             return Progress::Done(Outcome::MaxTries { fish: fish.name, tries: self.tries, spent: self.spent });
         }
         if !self.closes && ports.game.options().is_empty() {
@@ -1351,6 +1356,12 @@ mod tests {
 
     #[test]
     fn it_stops_after_the_most_tries() {
+        let no_limit = Goal { max_tries: 0, cap: 5 * PRICE, ..goal(&["Hexed"]) };
+        let mut world = World::new();
+        world.rolls = ["Glossy Trout", "Mosaic Trout"].repeat(5);
+        let (progress, world) = run(world, no_limit, Duration::from_secs(60));
+        assert!(matches!(progress, Progress::Done(Outcome::Cap { tries: 5, .. })), "0 tries is no limit, the C$ cap still stops it: {progress:?}");
+        assert_eq!(world.borrow().paid, 5 * PRICE);
         let goal = Goal { max_tries: 1, ..goal(&["Albino"]) };
         let (progress, world) = run(World::new(), goal, Duration::from_secs(60));
         assert_eq!(progress, Progress::Done(Outcome::MaxTries { fish: "Glossy Trout".into(), tries: 1, spent: PRICE }));

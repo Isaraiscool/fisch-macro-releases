@@ -59,7 +59,7 @@ pub const MIN_APPRAISE_CAP: u64 = 1;
 pub const MAX_APPRAISE_CAP: u64 = 1_000_000_000;
 /// The most appraisals one auto appraise run may pay for by default, and the limits.
 pub const DEFAULT_APPRAISE_TRIES: u32 = 10;
-pub const MIN_APPRAISE_TRIES: u32 = 1;
+pub const MIN_APPRAISE_TRIES: u32 = 0;
 pub const MAX_APPRAISE_TRIES: u32 = 500;
 /// The heaviest weight rule allowed, in kg.
 pub const MAX_APPRAISE_WEIGHT_KG: f32 = 10_000_000.0;
@@ -555,7 +555,7 @@ pub struct Settings {
     pub appraise_min_weight_kg: f32,
     /// The most C$ one auto appraise run may spend.
     pub appraise_cap: u64,
-    /// The most appraisals one auto appraise run may pay for.
+    /// The most appraisals one auto appraise run may pay for. 0 is no limit.
     pub appraise_max_tries: u32,
     /// Balances the Nuke minigame ("Balance The Nuke!") by tapping Q and E whenever it is on screen. On by
     /// default; a file from before it loads with it on.
@@ -1366,6 +1366,7 @@ mod tests {
         assert!(loaded.auto_appraise);
         assert_eq!(loaded.appraise_mutations, ["Albino", "Lunar"]);
         assert_eq!((loaded.appraise_cap, loaded.appraise_max_tries, loaded.appraise_min_weight_kg), (MIN_APPRAISE_CAP, MAX_APPRAISE_TRIES, 0.0));
+        assert_eq!(Settings { appraise_max_tries: 0, ..normal }.normalized().appraise_max_tries, 0, "0 tries is no limit and stays");
     }
 
     #[test]
